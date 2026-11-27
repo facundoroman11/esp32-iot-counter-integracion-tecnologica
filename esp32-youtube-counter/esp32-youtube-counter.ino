@@ -1,46 +1,43 @@
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include <U8g2lib.h>
 #include "config.h"
 
-// Configuración de la pantalla OLEDdd
-#define ANCHO_PANTALLA 128
-#define ALTO_PANTALLA 64
-#define OLED_RESET -1
-Adafruit_SSD1306 display(ANCHO_PANTALLA, ALTO_PANTALLA, &Wire, OLED_RESET);
+// Constructor para pantalla OLED 1.3" SH1106 I2C (128x64)
+U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE);
 
-// Hardware: Pin del Pulsador
-const int PIN_BOTON = 4;
+// Temporizador no bloqueante con millis()
+unsigned long ultimoTiempoConsulta = 0;
+const unsigned long INTERVALO_CONSULTA = 30000; 
 
-// Control de antirrebote (Debounceee)
-int estadoBotonAnterior = HIGH;
-unsigned long ultimoTiempoRebote = 0;
-const unsigned long DELAY_REBOTE = 50;
+// Función auxiliar para mostrar mensajes simples de 1 o 2 líneas
+void mostrarMensaje(const char* linea1, const char* linea2 = "") {
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_ncenB08_tr);
+  u8g2.drawStr(0, 15, linea1);
+  if (linea2[0] != '\0') {
+    u8g2.drawStr(0, 32, linea2);
+  }
+  u8g2.sendBuffer();
+}
 
-// Función para conectar a Wi-Fii
+// Función para conectar a Wi-Fi
 void conectarWiFi() {
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 10);
-  display.println(F("Conectando a WiFi..."));
-  display.println(WIFI_SSID);
-  display.display();
+  mostrarMensaje("Conectando a WiFi...", WIFI_SSID);
 
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
 
   Serial.println(F("\nConectado a Wi-Fi"));
-  display.clearDisplay();
-  display.setCursor(0, 10);
-  display.println(F("WiFi Conectado!"));
-  display.display();
+  mostrarMensaje("WiFi Conectado!");
   delay(1000);
 }
 
@@ -50,83 +47,92 @@ void obtenerSuscriptores() {
     conectarWiFi();
   }
 
-  display.clearDisplay();
-  display.setCursor(0, 10);
-  display.println(F("Consultando YouTube..."));
-  display.display();
+  mostrarMensaje("Consultando YouTube...");
 
-  String url = "https://www.googleapis.com/youtube/v3/channels?part=statistics&id=" + YOUTUBE_CHANNEL_ID + "&key=" + YOUTUBE_API_KEY;
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(15000);
+
+  String url = "https://www.googleapis.com/youtube/v3/channels?part=statistics&id=" + String(YOUTUBE_CHANNEL_ID) + "&key=" + String(YOUTUBE_API_KEY);
   
   HTTPClient http;
-  http.begin(url);
-  int httpCode = http.GET();
+  http.setTimeout(15000);
 
-  if (httpCode == HTTP_CODE_OK) {
-    String payload = http.getString();
-    
-    // Parseo de JSON
-    DynamicJsonDocument doc(2048);
-    DeserializationError error = deserializeJson(doc, payload);
+  if (http.begin(client, url)) {
+    int httpCode = http.GET();
 
-    if (!error) {
-      const char* subs = doc["items"][0]["statistics"]["subscriberCount"];
+    if (httpCode == HTTP_CODE_OK) {
+      String payload = http.getString();
       
-      // Mostrar en pantalla OLED
-      display.clearDisplay();
-      display.setTextSize(1);
-      display.setCursor(0, 0);
-      display.println(F("YOUTUBE COUNTER"));
-      display.setCursor(0, 20);
-      display.setTextSize(2);
-      display.print(subs);
-      display.setTextSize(1);
-      display.println(F(" subs"));
-      display.display();
+      DynamicJsonDocument doc(2048);
+      DeserializationError error = deserializeJson(doc, payload);
 
-      Serial.print(F("Suscriptores: "));
-      Serial.println(subs);
+      if (!error) {
+        const char* subs = doc["items"][0]["statistics"]["subscriberCount"];
+        
+        if (subs) {
+          u8g2.initDisplay();
+          u8g2.setPowerSave(0);
+          u8g2.clearBuffer();
+          
+          u8g2.setFont(u8g2_font_ncenB08_tr);
+          u8g2.drawStr(0, 12, "YOUTUBE COUNTER");
+          
+          u8g2.setFont(u8g2_font_ncenB18_tr);
+          u8g2.drawStr(0, 42, subs);
+          
+          int anchoNumero = u8g2.getStrWidth(subs);
+          u8g2.setFont(u8g2_font_ncenB08_tr);
+          u8g2.drawStr(anchoNumero + 6, 42, "subs");
+          
+          u8g2.sendBuffer();
+
+          Serial.print(F("Suscriptores: "));
+          Serial.println(subs);
+        } else {
+          Serial.println(F("Canal no encontrado o estadisticas ocultas"));
+          mostrarMensaje("Canal no encontrado", "Revisa ID / API Key");
+        }
+      } else {
+        Serial.println(F("Error en parseo JSON"));
+        mostrarMensaje("Error parseo JSON");
+      }
     } else {
-      Serial.println(F("Error en parseo JSON"));
+      Serial.print(F("Error HTTP: "));
+      Serial.println(httpCode);
+      mostrarMensaje("Error HTTP:", String(httpCode).c_str());
     }
+    http.end();
   } else {
-    Serial.print(F("Error HTTP: "));
-    Serial.println(httpCode);
+    Serial.println(F("Error al iniciar conexion HTTPS"));
+    mostrarMensaje("Error conexion HTTPS");
   }
-  http.end();
 }
 
 void setup() {
   Serial.begin(115200);
-  pinMode(PIN_BOTON, INPUT_PULLUP);
+  Serial.println(F("Inicializando..."));
 
-  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
-    Serial.println(F("Error al inicializar SSD1306"));
-    for (;;);
-  }
+  Wire.begin(8, 13); 
+  u8g2.begin();
+
+  mostrarMensaje("Pantalla OK!");
+  delay(1000);
 
   conectarWiFi();
-  obtenerSuscriptores(); 
+  obtenerSuscriptores();
+  
+  // Inicia la cuenta de los primeros 
+  ultimoTiempoConsulta = millis();
 }
 
 void loop() {
-  int lecturaActual = digitalRead(PIN_BOTON);
+  unsigned long tiempoActual = millis();
 
-  if (lecturaActual != estadoBotonAnterior) {
-    ultimoTiempoRebote = millis();
+  // Verifica si pasaron 30 segundos (30000 ms) sin bloquear el procesador
+  if (tiempoActual - ultimoTiempoConsulta >= INTERVALO_CONSULTA) {
+    ultimoTiempoConsulta = tiempoActual;
+    Serial.println(F("Han pasado 30s: Actualizando contador..."));
+    obtenerSuscriptores();
   }
-
-  if ((millis() - ultimoTiempoRebote) > DELAY_REBOTE) {
-    static int estadoBotonEstable = HIGH;
-    if (lecturaActual != estadoBotonEstable) {
-      estadoBotonEstable = lecturaActual;
-
-      // Al presionar el botón
-      if (estadoBotonEstable == LOW) {
-        Serial.println(F("Boton presionado: Actualizando contador..."));
-        obtenerSuscriptores();
-      }
-    }
-  }
-
-  estadoBotonAnterior = lecturaActual;
 }
